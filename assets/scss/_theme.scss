@@ -431,6 +431,19 @@ $black-color-main: #81fffa;
     background-color: $black-bg;
     border-color: $black-color-border;
   }
+  .session-empty,
+  .session-meta {
+    color: $black-color-text-subtitle;
+  }
+  .session-card {
+    border-color: $black-color-border;
+  }
+  .session-badge {
+    color: $black-color-main;
+  }
+  .session-badge-muted {
+    color: $black-color-text-subtitle;
+  }
 
     /*BUTTONS*/
   input[type=radio] + label.radio {

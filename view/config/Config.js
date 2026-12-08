@@ -30,8 +30,12 @@ const app = {
             dictMapContent: '', // 字典文件内容
             userInfo: {
                 email:'',
-                password: ''
+                password: '',
+                longLived: true,
             },
+            sessions: [],
+            sessionsLoading: false,
+            revokingSessionId: null,
             loginTip: '',
             loginTipTimeoutHandler: null,
             resolvedRimeExecDir: '',
@@ -84,6 +88,10 @@ const app = {
                 // 登录返回 data.token（JWT），不再含 password
                 this.$set(this.config, 'userInfo', resOfLogin.data)
                 this.userInfo.password = ''
+                if (resOfLogin.data && typeof resOfLogin.data.long_lived === 'boolean') {
+                    this.userInfo.longLived = resOfLogin.data.long_lived
+                }
+                this.loadSessions()
             } else {
                 console.log('登录失败', resOfLogin.message)
                 this.showTip(resOfLogin.message || '登录失败')
@@ -110,6 +118,10 @@ const app = {
             applyAppearance(this.config)
 
             this.userInfo.email = this.config.userInfo && this.config.userInfo.email
+            if (this.config.userInfo && typeof this.config.userInfo.long_lived === 'boolean') {
+                this.userInfo.longLived = this.config.userInfo.long_lived
+            }
+            this.loadSessions()
             this.$nextTick(() => {
                 this.configLoaded = true
             })
@@ -212,11 +224,92 @@ const app = {
             }
             ipcRenderer.send('ConfigWindow:Login', this.userInfo)
         },
-        // 清除本地登录态
-        logout(){
+        // 清除本地登录态（不请求服务端）
+        clearLocalLogin(){
+            this.sessions = []
+            this.revokingSessionId = null
             this.$set(this.config, 'userInfo', null)
-            this.userInfo = { email: '', password: '' }
+            this.userInfo = { email: '', password: '', longLived: true }
+        },
+        logout(){
+            this.clearLocalLogin()
             this.showTip('已退出登录')
+        },
+        isCurrentSession(item){
+            if (!item) return false
+            if (item.current) return true
+            const sid = this.config.userInfo && this.config.userInfo.session_id
+            if (sid == null || item.id == null) return false
+            return String(item.id) === String(sid)
+        },
+        sessionClientLabel(client){
+            const map = {
+                'wubi86-ios': 'iOS 输入法',
+                'wubi86-macos': 'macOS 输入法',
+                'wubi86-windows': 'Windows 输入法',
+                'wubi86-android': 'Android 输入法',
+                'wubi-dict-editor': '码表助手',
+                'ios-wubi-manager': '注册管理',
+            }
+            const key = String(client || '').trim()
+            return map[key] || key
+        },
+        sessionDeviceTitle(item){
+            const name = String((item && item.device_name) || '').trim()
+            if (name) return name
+            const client = this.sessionClientLabel(item && item.client)
+            return client || '未知设备'
+        },
+        sessionPlatformLine(item){
+            const parts = []
+            const client = this.sessionClientLabel(item && item.client)
+            const title = this.sessionDeviceTitle(item)
+            if (client && client !== title) parts.push(client)
+            const ip = String((item && item.ip) || '').trim()
+            if (ip) parts.push(ip)
+            return parts.join(' · ')
+        },
+        loadSessions(){
+            const userInfo = this.config.userInfo
+            if (!userInfo || !userInfo.uid || !userInfo.token) {
+                this.sessions = []
+                return Promise.resolve()
+            }
+            this.sessionsLoading = true
+            return wubiApi.listSessions(userInfo, this.config.baseURL)
+                .then(res => {
+                    if (!this.config.userInfo || this.config.userInfo.uid !== userInfo.uid) return
+                    const data = res && res.data
+                    const list = data && data.list
+                    this.sessions = Array.isArray(list) ? list : []
+                })
+                .catch(err => this.showTip((err && err.message) || '获取登录设备失败'))
+                .finally(() => {
+                    this.sessionsLoading = false
+                })
+        },
+        revokeSession(item){
+            const userInfo = this.config.userInfo
+            if (!userInfo || !userInfo.uid) {
+                this.showTip('请先登录')
+                return
+            }
+            if (!item || !item.id || this.revokingSessionId) return
+            this.revokingSessionId = item.id
+            const isCurrent = this.isCurrentSession(item)
+            wubiApi.revokeSession(userInfo, item.id, this.config.baseURL)
+                .then(res => {
+                    this.showTip((res && res.message) || '已退出此设备')
+                    if (isCurrent) {
+                        this.clearLocalLogin()
+                        return
+                    }
+                    this.loadSessions()
+                })
+                .catch(err => this.showTip((err && err.message) || '退出失败'))
+                .finally(() => {
+                    if (this.revokingSessionId === item.id) this.revokingSessionId = null
+                })
         },
         // 删除线上同步数据：只清空云端个人词库，账号保持登录；需输入完整账号邮箱确认
         clearSyncData(){
@@ -252,8 +345,7 @@ const app = {
             }
             wubiApi.destroyAccount(userInfo, this.config.baseURL)
                 .then(res => {
-                    this.$set(this.config, 'userInfo', null)
-                    this.userInfo = { email: '', password: '' }
+                    this.clearLocalLogin()
                     this.showTip(res.message || '账号已注销')
                 })
                 .catch(err => this.showTip((err && err.message) || '注销失败'))

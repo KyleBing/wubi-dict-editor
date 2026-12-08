@@ -381,6 +381,13 @@
                             <label for="password">密码</label>
                             <input ref="editInputWord" id="password" type="password" v-model="userInfo.password" >
                         </div>
+                        <div class="login-long-lived ml-3">
+                            <div class="audio-switch">
+                                <input id="longLived" type="checkbox" v-model="userInfo.longLived">
+                                <label for="longLived"></label>
+                            </div>
+                            <label for="longLived">长期登录（改密前不过期）</label>
+                        </div>
                         <div class="btn btn-primary ml-3" @click="login">登录</div>
                         <div class="btn btn-orange ml-1" v-if="config.userInfo && config.userInfo.uid" @click="logout">退出登录</div>
                         <div class="login-tip">{{loginTip}}</div>
@@ -390,6 +397,38 @@
                         <div class="login-user-info-item"><div class="label">nickname: </div><div class="nickname">{{config.userInfo.nickname}}</div></div>
                         <div class="login-user-info-item"><div class="label">email: </div><div class="email">{{config.userInfo.email}}</div></div>
                         <div class="login-user-info-item"><div class="label">token: </div><div class="token" :title="config.userInfo.token">{{config.userInfo.token}}</div></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 登录设备 -->
+            <section v-if="config.userInfo && config.userInfo.uid">
+                <div class="section-title">
+                    <h3>登录设备</h3>
+                    <div class="desc">当前账号已登录的设备。退出后，该设备需要重新登录。</div>
+                </div>
+                <div class="section-content">
+                    <div v-if="sessionsLoading && !sessions.length" class="session-empty">正在加载…</div>
+                    <div v-else-if="!sessions.length" class="session-empty">暂无登录设备</div>
+                    <div v-else class="session-list">
+                        <div class="session-card" v-for="item in sessions" :key="item.id">
+                            <div class="session-card-head">
+                                <div class="session-name" :title="sessionDeviceTitle(item)">{{ sessionDeviceTitle(item) }}</div>
+                                <div class="session-badges">
+                                    <span class="session-badge" v-if="isCurrentSession(item)">本机</span>
+                                    <span class="session-badge session-badge-muted" v-if="item.long_lived">长期</span>
+                                </div>
+                            </div>
+                            <div class="session-meta" v-if="sessionPlatformLine(item)">{{ sessionPlatformLine(item) }}</div>
+                            <div class="session-meta" v-if="item.created_at">登录 {{ item.created_at }}</div>
+                            <div class="session-meta" v-if="item.last_used_at">最近 {{ item.last_used_at }}</div>
+                            <div class="session-meta" v-if="!item.long_lived && item.expires_at">到期 {{ item.expires_at }}</div>
+                            <div class="session-action">
+                                <div class="btn btn-orange"
+                                     :class="{disabled: revokingSessionId === item.id}"
+                                     @click="revokeSession(item)">{{ isCurrentSession(item) ? '退出本机' : '退出此设备' }}</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </section>

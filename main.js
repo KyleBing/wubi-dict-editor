@@ -597,9 +597,13 @@ function createConfigWindow() {
 
     // 处理登录请求
     ipcMain.on('ConfigWindow:Login', (event, userInfo) => {
+        // long_lived 缺省按勾选处理；设备名取本机 hostname，由主进程读取
         let requestData = {
             email: userInfo.email,
             password: userInfo.password,
+            long_lived: !(userInfo && userInfo.longLived === false),
+            client: 'wubi-dict-editor',
+            device_name: os.hostname(),
         }
 
         let config = readConfigFile()

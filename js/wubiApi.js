@@ -31,4 +31,8 @@ module.exports = {
     clearSyncData(userInfo, baseURL) {return request(userInfo, 'delete', null, null, apiUrl(baseURL, 'user/clear-sync-data'))},
     // 注销账号：删除服务端全部用户数据，不可恢复
     destroyAccount(userInfo, baseURL) {return request(userInfo, 'delete', null, null, apiUrl(baseURL, 'user/destroy-account'))},
+    // 当前账号的登录设备
+    listSessions(userInfo, baseURL) {return request(userInfo, 'get', null, null, apiUrl(baseURL, 'user/sessions'))},
+    // 退出指定登录设备
+    revokeSession(userInfo, id, baseURL) {return request(userInfo, 'delete', null, {id}, apiUrl(baseURL, 'user/sessions'))},
 }

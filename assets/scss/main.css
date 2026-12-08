@@ -1822,6 +1822,17 @@ select option {
   font-weight: bold;
   text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.1), -1px -1px 0 white;
 }
+.login-panel .login-long-lived {
+  display: flex;
+  align-items: center;
+}
+.login-panel .login-long-lived label {
+  margin-left: 8px;
+  cursor: pointer;
+}
+.login-panel .login-long-lived .audio-switch label {
+  margin-left: 0;
+}
 
 .login-user-info {
   margin-top: 10px;
@@ -1848,14 +1859,78 @@ select option {
   margin-right: 10px;
   color: #848484;
 }
-.login-user-info-item .uid,
-.login-user-info-item .nickname,
-.login-user-info-item .email,
-.login-user-info-item .token {
+.login-user-info-item .uid, .login-user-info-item .nickname, .login-user-info-item .email, .login-user-info-item .token {
   min-width: 0;
   flex: 1;
   overflow-wrap: anywhere;
   word-break: break-all;
+}
+
+.session-empty {
+  color: #848484;
+}
+
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 520px;
+}
+
+.session-card {
+  padding: 10px 12px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  border-radius: 6px;
+}
+
+.session-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.session-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.session-meta {
+  color: #848484;
+  font-size: var(--fz-small);
+  line-height: 1.45;
+}
+.session-meta + .session-meta {
+  margin-top: 2px;
+}
+
+.session-badge {
+  display: inline-block;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 3px;
+  color: #FF2D70;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.session-badge-muted {
+  color: #848484;
+}
+
+.session-action {
+  margin-top: 8px;
 }
 
 .tool-container {
@@ -2686,6 +2761,19 @@ hr {
   background-color: #1c1f24;
   border-color: #272b32;
 }
+.theme-dark .session-empty,
+.theme-dark .session-meta {
+  color: #b3b3b3;
+}
+.theme-dark .session-card {
+  border-color: #272b32;
+}
+.theme-dark .session-badge {
+  color: #81fffa;
+}
+.theme-dark .session-badge-muted {
+  color: #b3b3b3;
+}
 .theme-dark input[type=radio] + label.radio {
   background-color: #1c1f24;
   border-color: #383838;
@@ -3406,6 +3494,19 @@ hr {
   .theme-auto .login-user-info {
     background-color: #1c1f24;
     border-color: #272b32;
+  }
+  .theme-auto .session-empty,
+.theme-auto .session-meta {
+    color: #b3b3b3;
+  }
+  .theme-auto .session-card {
+    border-color: #272b32;
+  }
+  .theme-auto .session-badge {
+    color: #81fffa;
+  }
+  .theme-auto .session-badge-muted {
+    color: #b3b3b3;
   }
   .theme-auto input[type=radio] + label.radio {
     background-color: #1c1f24;

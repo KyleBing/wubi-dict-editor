@@ -234,6 +234,17 @@ $height-switch: 14px;
     font-weight: bold;
     text-shadow: 1px 1px 1px rgba(0,0,0,0.1), -1px -1px 0 white;
   }
+  .login-long-lived{
+    display: flex;
+    align-items: center;
+    label{
+      margin-left: 8px;
+      cursor: pointer;
+    }
+    .audio-switch label{
+      margin-left: 0;
+    }
+  }
 }
 
 .login-user-info{
@@ -265,6 +276,64 @@ $height-switch: 14px;
       word-break: break-all;
     }
   }
+}
+
+.session-empty{
+  color: $text-subtitle;
+}
+.session-list{
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 520px;
+}
+.session-card{
+  padding: 10px 12px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  border-radius: 6px;
+}
+.session-card-head{
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.session-name{
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-badges{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.session-meta{
+  color: $text-subtitle;
+  font-size: var(--fz-small);
+  line-height: 1.45;
+  + .session-meta{
+    margin-top: 2px;
+  }
+}
+.session-badge{
+  display: inline-block;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 3px;
+  color: $color-main;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+.session-badge-muted{
+  color: $text-subtitle;
+}
+.session-action{
+  margin-top: 8px;
 }
 
 
