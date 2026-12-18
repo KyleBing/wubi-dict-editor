@@ -4,7 +4,9 @@ on:
   push:
     branches: [master]
     paths:
+      - 'CHANGELOG.md'
       - 'docs/release-notes.md'
+      - 'scripts/build-release-notes.js'
       - '.github/workflows/update-release-notes.yml'
   workflow_dispatch:
     inputs:
@@ -33,6 +35,7 @@ jobs:
             TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName')
           fi
           echo "Updating release notes for $TAG"
+          node scripts/build-release-notes.js "$TAG" /tmp/release-notes.md
           gh release edit "$TAG" \
             --repo "${{ github.repository }}" \
-            --notes-file docs/release-notes.md
+            --notes-file /tmp/release-notes.md

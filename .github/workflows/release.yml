@@ -22,13 +22,13 @@ jobs:
       matrix:
         include:
           - name: macOS arm64
-            os: macos-14
+            os: macos-15
             platform: darwin
             arch: arm64
             targets: '@electron-forge/maker-zip'
-          # 在 arm64 runner 上交叉打 x64，避免 macos-13 排队过久
+          # 在 arm64 runner 上交叉打 x64
           - name: macOS x64
-            os: macos-14
+            os: macos-15
             platform: darwin
             arch: x64
             targets: '@electron-forge/maker-zip'
@@ -149,6 +149,9 @@ jobs:
             exit 1
           fi
 
+      - name: Build release notes
+        run: node scripts/build-release-notes.js "${{ github.ref_name }}" /tmp/release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -158,6 +161,6 @@ jobs:
           generate_release_notes: true
           files: dist/*
           fail_on_unmatched_files: true
-          body_path: docs/release-notes.md
+          body_path: /tmp/release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
