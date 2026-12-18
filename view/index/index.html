@@ -248,11 +248,10 @@
             <div class="list-container">
                 <div class="group">
                     <recycle-scroller
-                        :buffer="1000"
-                        :prerender="200"
+                        :buffer="400"
                         :style="`height: ${heightContent}px`"
                         v-if="words.length > 0"
-                        :min-item-size="24"
+                        :item-size="24"
                         class="virtual-list"
                         :items="words">
                         <template v-slot="{ item, index }">
@@ -638,9 +637,9 @@
     <div class="footer">
         <div class="footer-left">
             <div class="info-list">
-                <div class="count">总<span class="number">{{dict.countDictOrigin}}</span></div>
+                <div class="count">总<span class="number">{{dictCountOrigin}}</span></div>
                 <div class="count"
-                     v-if="dict.countDictOrigin !== dict.countDict">显<span class="number">{{wordsCount}}</span></div>
+                     v-if="dictCountOrigin !== dict.countDict">显<span class="number">{{wordsCount}}</span></div>
                 <div class="count">选<span class="number">{{chosenWordIds.size}}</span></div>
             </div>
             <div class="link-list">

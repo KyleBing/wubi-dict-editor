@@ -357,8 +357,16 @@ function createMainWindow() {
     })
     // 在所有可解析词库中搜索同编码词条
     ipcMain.on('MainWindow:SearchSameCode', (event, code) => {
-        const results = searchSameCodeInAllDicts(code)
-        event.sender.send('MainWindow:SearchSameCode:Result', code, results)
+        searchSameCodeInAllDicts(code).then(results => {
+            if (!event.sender.isDestroyed()) {
+                event.sender.send('MainWindow:SearchSameCode:Result', code, results)
+            }
+        }).catch(err => {
+            console.log(err)
+            if (!event.sender.isDestroyed()) {
+                event.sender.send('MainWindow:SearchSameCode:Result', code, [])
+            }
+        })
     })
 }
 
@@ -532,12 +540,15 @@ function readFileFromDisk(filePath) {
 // 读取文件并回馈给指定窗口
 function readFileFromDiskAndResponse(filePath, responseWindow) {
     let fileName = path.basename(filePath) // 获取文件名
-    let fileContent = readFileFromDisk(filePath)
-    if (fileContent) {
-        responseWindow.send('showFileContent', fileName, filePath, fileContent)
-    } else {
-        console.log('读取文件错误')
-    }
+    fs.readFile(filePath, {encoding: 'utf-8'}, (err, fileContent) => {
+        if (!err && fileContent) {
+            if (responseWindow && !responseWindow.isDestroyed()) {
+                responseWindow.send('showFileContent', fileName, filePath, fileContent)
+            }
+        } else {
+            console.log('读取文件错误')
+        }
+    })
 }
 
 
@@ -1075,7 +1086,7 @@ function refreshDictFileListSync() {
 }
 
 // 在所有可解析（含 ... 头部分隔）的词库中搜索指定编码
-function searchSameCodeInAllDicts(code) {
+async function searchSameCodeInAllDicts(code) {
     if (!code) {
         return []
     }
@@ -1084,9 +1095,16 @@ function searchSameCodeInAllDicts(code) {
     }
     const results = []
     const rimeDir = getRimeConfigDir()
+    const needle = '\t' + code
+    const needleLen = needle.length
     for (const file of fileList) {
         const filePath = path.join(rimeDir, file.path)
-        const content = readFileFromDisk(filePath)
+        let content
+        try {
+            content = await fs.promises.readFile(filePath, { encoding: 'utf-8' })
+        } catch (e) {
+            continue
+        }
         if (!content) {
             continue
         }
@@ -1094,27 +1112,56 @@ function searchSameCodeInAllDicts(code) {
         if (headerEnd < 0) {
             continue // 无法解析，跳过
         }
-        const body = content.substring(headerEnd + 3)
-        const lines = body.split(/\r?\n/)
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i]
-            if (line.indexOf('\t') < 0) {
+        const len = content.length
+        let searchPos = headerEnd + 3
+        while (searchPos < len) {
+            const idx = content.indexOf(needle, searchPos)
+            if (idx < 0) {
+                break
+            }
+            const afterCode = idx + needleLen
+            const nextChar = afterCode < len ? content.charCodeAt(afterCode) : -1
+            if (nextChar !== -1 && nextChar !== 9 && nextChar !== 10 && nextChar !== 13) {
+                searchPos = afterCode
                 continue
             }
-            const parts = line.split('\t')
-            const lineCode = (parts[1] || '').replace(/\r/g, '')
-            if (lineCode !== code) {
+            const prevNl = content.lastIndexOf('\n', idx - 1)
+            const lineStart = prevNl < headerEnd + 3 ? headerEnd + 3 : prevNl + 1
+            // 确保命中位置是该行第一个 Tab 之后的编码列
+            if (content.indexOf('\t', lineStart) !== idx) {
+                searchPos = afterCode
                 continue
+            }
+            let lineEnd = content.indexOf('\n', afterCode)
+            if (lineEnd < 0) lineEnd = len
+            const nextSearchPos = lineEnd + 1
+            if (lineEnd > lineStart && content.charCodeAt(lineEnd - 1) === 13) {
+                lineEnd--
+            }
+            let priority = ''
+            let note = ''
+            if (nextChar === 9 && afterCode + 1 <= lineEnd) {
+                const t3 = content.indexOf('\t', afterCode + 1)
+                if (t3 < 0 || t3 >= lineEnd) {
+                    priority = content.slice(afterCode + 1, lineEnd)
+                } else {
+                    priority = content.slice(afterCode + 1, t3)
+                    const t4 = content.indexOf('\t', t3 + 1)
+                    note = (t4 < 0 || t4 >= lineEnd)
+                        ? content.slice(t3 + 1, lineEnd)
+                        : content.slice(t3 + 1, t4)
+                }
             }
             results.push({
-                id: `${file.path}:${i}`,
-                word: parts[0],
-                code: lineCode,
-                priority: parts[2] || '',
-                note: (parts[3] || '').replace(/\r/g, ''),
+                id: `${file.path}:${lineStart}`,
+                word: content.slice(lineStart, idx),
+                code,
+                priority,
+                note,
                 origin: file.name,
                 fileName: file.path,
             })
+            searchPos = nextSearchPos
         }
     }
     return results

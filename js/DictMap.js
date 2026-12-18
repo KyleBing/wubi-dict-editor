@@ -143,12 +143,13 @@ class DictMap {
     }
 
     toExportString(){
-        let startPoint = new Date().getTime()
-        let fileContentString = ''
+        let startPoint = Date.now()
+        const lines = []
         this.characterMap.forEach((code, word) => {
-            fileContentString = fileContentString.concat(word, this.seperator, code, EOL)
+            lines.push(word + this.seperator + code)
         })
-        console.log(`字典词条文本已生成，用时 ${new Date().getTime() - startPoint} ms`)
+        const fileContentString = lines.length > 0 ? lines.join(EOL) + EOL : ''
+        console.log(`字典词条文本已生成，用时 ${Date.now() - startPoint} ms`)
         return fileContentString
     }
 

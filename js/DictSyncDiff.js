@@ -1,3 +1,5 @@
+const { markNonReactive } = require('./Utility')
+
 /**
  * 对比本地与线上词库差异
  * 词条唯一键：词 + 编码；权重/备注不同视为「内容变更」
@@ -288,7 +290,7 @@ function applyChosen(dict, chosen) {
                 kept.push(entry)
                 used.add(key)
             })
-            group.dict = kept
+            group.dict = markNonReactive(kept)
         })
     } else {
         const kept = []
@@ -301,7 +303,7 @@ function applyChosen(dict, chosen) {
             kept.push(entry)
             used.add(key)
         })
-        dict.wordsOrigin = kept
+        dict.wordsOrigin = markNonReactive(kept)
     }
     chosen.forEach(item => {
         if (used.has(item.key)) return
@@ -321,7 +323,8 @@ function applyChosen(dict, chosen) {
         }
         used.add(item.key)
     })
-    if (typeof dict.buildCodeIndex === 'function') dict.buildCodeIndex()
+    if (typeof dict.invalidateIndexes === 'function') dict.invalidateIndexes()
+    else if (typeof dict.buildCodeIndex === 'function') dict.buildCodeIndex()
 }
 
 // 用合并结果做出一份只用于记快照的词库，不改正在编辑的那份。

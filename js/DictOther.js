@@ -1,9 +1,39 @@
 // 其它字典对象
 const Word = require("./Word")
-const {shakeDom, log, shakeDomFocus, getUnicodeStringLength} = require('./Utility')
+const {getUnicodeStringLength, markNonReactive} = require('./Utility')
 
-const os = require('os')
 const EOL = '\n'
+
+function compareByCode(a, b) {
+    if (a.code < b.code) return -1
+    if (a.code > b.code) return 1
+    return 0
+}
+
+function compareComparable(a, b) {
+    if (a.word !== b.word) return a.word < b.word ? -1 : 1
+    if (a.code !== b.code) return a.code < b.code ? -1 : 1
+    const idA = String(a.id)
+    const idB = String(b.id)
+    if (idA !== idB) return idA < idB ? -1 : 1
+    if (a.priority !== b.priority) return a.priority < b.priority ? -1 : 1
+    if (a.note !== b.note) return a.note < b.note ? -1 : 1
+    return 0
+}
+
+function findCodeInsertIndex(list, code) {
+    let low = 0
+    let high = list.length
+    while (low < high) {
+        const mid = (low + high) >>> 1
+        if (list[mid].code <= code) {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    return low
+}
 
 
 class DictOther {
@@ -15,7 +45,7 @@ class DictOther {
         this.seperator = seperator ||' ' // 默认间隔符为空格
         this.dictFormat = dictFormat || 'cww' // 码表格式： 一码多词什么的 cww: 一码多词 | wc: 一词一码 | cw: 一码一词
         this.characterMap = new Map() // 单字码表，用于根据此生成词语码表
-        this.wordsOrigin = this.getDictWordsInNormalMode(fileContent)
+        this.wordsOrigin = markNonReactive(this.getDictWordsInNormalMode(fileContent))
     }
     // 总的词条数量
     get countDictOrigin(){
@@ -49,47 +79,40 @@ class DictOther {
     // 查重，返回重复定义的字词
     // includeCharacter 当包含单字时
     getRepetitionWords(filterSingleCharacter, isWithAllRepeatWord){
-        let startPoint = new Date().getTime()
+        let startPoint = Date.now()
         let wordMap = new Map()
+        let addedOrigin = isWithAllRepeatWord ? new Set() : null
         let repetitionWords = []
-        this.wordsOrigin.forEach(word => {
-            if (filterSingleCharacter){
-                if (wordMap.has(word.word) && getUnicodeStringLength(word.word) === 1){
+        for (let i = 0; i < this.wordsOrigin.length; i++) {
+            const word = this.wordsOrigin[i]
+            const matchedWord = wordMap.get(word.word)
+            if (matchedWord !== undefined) {
+                const charLen = getUnicodeStringLength(word.word)
+                if (filterSingleCharacter ? charLen === 1 : charLen > 1) {
                     repetitionWords.push(word)
-                    if (isWithAllRepeatWord){
-                        let matchedWord = wordMap.get(word.word)
-                        if (matchedWord) repetitionWords.push(matchedWord)
+                    if (isWithAllRepeatWord && matchedWord && !addedOrigin.has(matchedWord.id)) {
+                        addedOrigin.add(matchedWord.id)
+                        repetitionWords.push(matchedWord)
                     }
-                } else { // 如果 map 中没有这个词的记录，添加这个记录
-                    wordMap.set(word.word, word)
                 }
             } else {
-                if (wordMap.has(word.word) && getUnicodeStringLength(word.word) > 1){ // 单字没必要查重，所以这里只搜索 2 个字以上的词
-                    repetitionWords.push(word)
-                    if (isWithAllRepeatWord){
-                        let matchedWord = wordMap.get(word.word)
-                        if (matchedWord) repetitionWords.push(matchedWord)
-                    }
-                } else { // 如果 map 中没有这个词的记录，添加这个记录
-                    wordMap.set(word.word, word)
-                }
-            }
-        })
-        // 目前是有多个重复相同的词条存在的 差不多是 x2 倍数量，因为每次都会添加原有的比对词条
-        // 排序后再去除重复项
-        repetitionWords.sort((a, b) => {
-            // console.log(a.word + a.code, b.word + b.code)
-            return a.toComparableString() > b.toComparableString()  ? 1 : -1
-        })
-        console.log('重复词条数量:未去重之前 ', repetitionWords.length)
-
-        for (let i = 0; i < repetitionWords.length - 1; i++) {
-            if (repetitionWords[i].id === repetitionWords[i + 1].id ) {
-                repetitionWords.splice(i,1)
-                i = i - 1
+                wordMap.set(word.word, word)
             }
         }
-        console.log(`查重完成，用时 ${new Date().getTime() - startPoint} ms`)
+
+        repetitionWords.sort(compareComparable)
+        console.log('重复词条数量:未去重之前 ', repetitionWords.length)
+
+        if (repetitionWords.length > 1) {
+            let write = 1
+            for (let read = 1; read < repetitionWords.length; read++) {
+                if (repetitionWords[read].id !== repetitionWords[write - 1].id) {
+                    repetitionWords[write++] = repetitionWords[read]
+                }
+            }
+            repetitionWords.length = write
+        }
+        console.log(`查重完成，用时 ${Date.now() - startPoint} ms`)
         console.log('词条字典数量: ', wordMap.size)
         console.log('重复词条数量: ', repetitionWords.length)
         console.log('重复 + 词条字典 = ', repetitionWords.length + wordMap.size)
@@ -98,127 +121,150 @@ class DictOther {
 
     // 返回所有 word
     getDictWordsInNormalMode(fileContent){
-        let startPoint = new Date().getTime()
-        fileContent = fileContent.replace(/\r\n/g,'\n')
+        let startPoint = Date.now()
+        const len = fileContent ? fileContent.length : 0
+        const words = []
+        const isPureWord = this.dictFormat === 'w'
+        const sep = this.seperator
+        let pos = 0
+        let lineCount = 0
+        let validLines = 0
 
-        let lines = fileContent.split(EOL) // 拆分词条与编码成单行
-        this.lastIndex = lines.length + 1
-        // 如果为纯词模式，就使用所有的行，否则就根据分隔符进行筛选
-        let linesValid = this.dictFormat === 'w'? lines: lines.filter(item => item.indexOf(this.seperator) > -1)
-        let words = []
-        console.log('正常词条的行数：',linesValid.length)
-        linesValid.forEach(item => {
-            let currentWords = this.getWordsFromLine(item)
-            words.push(...currentWords) // 拼接词组
-            currentWords.forEach(currentWord => {
-                if (getUnicodeStringLength(currentWord.word) === 1
-                    && currentWord.code.length >=2
-                    && !this.characterMap.has(currentWord.word)) // map里不存在这个字
-                { // 编码长度为 4 的单字
-                    this.characterMap.set(currentWord.word, currentWord.code)
+        while (pos <= len) {
+            let end = fileContent.indexOf(EOL, pos)
+            if (end === -1) end = len
+            lineCount++
+            let lineEnd = end
+            if (lineEnd > pos && fileContent.charCodeAt(lineEnd - 1) === 13) {
+                lineEnd--
+            }
+            const sepIdx = isPureWord ? 0 : fileContent.indexOf(sep, pos)
+            if (isPureWord || (sepIdx !== -1 && sepIdx < lineEnd)) {
+                validLines++
+                const line = fileContent.slice(pos, lineEnd)
+                const currentWords = this.getWordsFromLine(line)
+                for (let j = 0; j < currentWords.length; j++) {
+                    const currentWord = currentWords[j]
+                    words.push(currentWord)
+                    if (getUnicodeStringLength(currentWord.word) === 1
+                        && currentWord.code.length >= 2
+                        && !this.characterMap.has(currentWord.word)) {
+                        this.characterMap.set(currentWord.word, currentWord.code)
+                    }
                 }
-            })
-         })
-        console.log(`处理文件完成，共：${words.length } 条，用时 ${new Date().getTime() - startPoint} ms`)
+            }
+            if (end === len) break
+            pos = end + 1
+        }
+        this.lastIndex = lineCount + 1
+        console.log('正常词条的行数：', validLines)
+        console.log(`处理文件完成，共：${words.length} 条，用时 ${Date.now() - startPoint} ms`)
         return words
     }
 
     // 排序
     sort(){
-        let startPoint = new Date().getTime()
-        this.wordsOrigin.sort((a,b) => a.code < b.code ? -1: 1)
-        console.log(`排序用时 ${new Date().getTime() - startPoint} ms`)
+        let startPoint = Date.now()
+        this.wordsOrigin.sort(compareByCode)
+        console.log(`排序用时 ${Date.now() - startPoint} ms`)
     }
 
 
     // 依次序添加 words
     addWordsInOrder(words){
-        let startPoint = new Date().getTime()
-        words.forEach(word => {
-            this.addWordToDictInOrder(word)
+        let startPoint = Date.now()
+        if (!words || words.length === 0) return
+        this.sort()
+        const clones = words.map(word => {
+            const wordInsert = word.clone()
+            wordInsert.setId(this.lastIndex++)
+            return wordInsert
         })
-        console.log(`添加 ${words.length } 条词条到指定码表, 用时 ${new Date().getTime() - startPoint} ms`)
+        if (clones.length <= 16) {
+            for (let i = 0; i < clones.length; i++) {
+                const pos = findCodeInsertIndex(this.wordsOrigin, clones[i].code)
+                this.wordsOrigin.splice(pos, 0, clones[i])
+            }
+        } else {
+            clones.sort(compareByCode)
+            const list = this.wordsOrigin
+            const merged = new Array(list.length + clones.length)
+            let i = 0, j = 0, k = 0
+            while (i < list.length && j < clones.length) {
+                merged[k++] = list[i].code <= clones[j].code ? list[i++] : clones[j++]
+            }
+            while (i < list.length) merged[k++] = list[i++]
+            while (j < clones.length) merged[k++] = clones[j++]
+            this.wordsOrigin = markNonReactive(merged)
+        }
+        console.log(`添加 ${words.length } 条词条到指定码表, 用时 ${Date.now() - startPoint} ms`)
     }
 
     // 依次序添加 word
     addWordToDictInOrder(word){
-        let insetPosition = null // 插入位置 index
         this.sort() // 插入之前排序码表
-        for (let i=0; i<this.wordsOrigin.length-1; i++){ // -1 为了避免下面 i+1 为 undefined
-            if (word.code >= this.wordsOrigin[i]  && word.code <= this.wordsOrigin[i+1].code){
-                insetPosition = i + 1
-                break
-            }
-        }
-        if (!insetPosition){  // 没有匹配到任何位置，添加到结尾
-            insetPosition = this.wordsOrigin.length
-        }
         let wordInsert = word.clone() // 断开与别一个 dict 的引用链接，新建一个 word 对象，不然两个 dict 引用同一个 word
         wordInsert.setId(this.lastIndex++) // 给新的 words 一个新的唯一 id
+        const insetPosition = findCodeInsertIndex(this.wordsOrigin, wordInsert.code)
         this.wordsOrigin.splice(insetPosition, 0, wordInsert)
     }
 
 
     // 删除词条
     deleteWords(wordIdSet){
-        this.wordsOrigin = this.wordsOrigin.filter(item => !wordIdSet.has(item.id))
+        this.wordsOrigin = markNonReactive(this.wordsOrigin.filter(item => !wordIdSet.has(item.id)))
     }
 
     // 转为 String
     toYamlString(){
         return this.wordsOrigin
-            .map(item => {
-                item.toYamlString()
-            })
+            .map(item => item.toYamlString())
             .join(EOL)
     }
 
     toExportString(seperator, dictFormat){
-        let startPoint = new Date().getTime()
-        let fileContentString = ''
+        let startPoint = Date.now()
+        const lines = []
         switch (dictFormat){
-            case 'cww':
-                let codeMap = new Map() // code: [word, word, word]
-                this.wordsOrigin.forEach((word, index) => {
-                    let code = word.code
-                    if (codeMap.has(code)){ // 用 map 记录所有 code, 如果有就添加到对应的 value 中，没有就新增 map item
-                        codeMap.set(code, codeMap.get(code).concat(word))
-                    } else {
-                        codeMap.set(code, [word])
+            case 'cww': {
+                const codeMap = new Map() // code: [word, word, word]
+                for (let i = 0; i < this.wordsOrigin.length; i++) {
+                    const word = this.wordsOrigin[i]
+                    const code = word.code
+                    let bucket = codeMap.get(code)
+                    if (!bucket) {
+                        bucket = []
+                        codeMap.set(code, bucket)
                     }
-                })
+                    bucket.push(word.word)
+                }
                 codeMap.forEach((wordArray, code) => {
-                    let oneCodewordsString = ''
-                    wordArray.forEach(item => {oneCodewordsString = oneCodewordsString.concat(seperator + item.word)}) // seperater + wordsString
-                    fileContentString = fileContentString.concat(code, oneCodewordsString, EOL)
+                    lines.push(code + seperator + wordArray.join(seperator))
                 })
-                console.log(`词条文本已生成，用时 ${new Date().getTime() - startPoint} ms`)
-                return fileContentString
+                break
+            }
             case 'cw':
-                this.wordsOrigin.forEach(word => {
-                    fileContentString = fileContentString.concat(word.toFileString(seperator, true), EOL)
-                })
-                console.log(`词条文本已生成，用时 ${new Date().getTime() - startPoint} ms`)
-                return fileContentString
+                for (let i = 0; i < this.wordsOrigin.length; i++) {
+                    lines.push(this.wordsOrigin[i].toFileString(seperator, true))
+                }
+                break
             case 'wc':
-                this.wordsOrigin.forEach(word => {
-                    fileContentString = fileContentString.concat(word.toFileString(seperator, false), EOL)
-                })
-                console.log(`词条文本已生成，用时 ${new Date().getTime() - startPoint} ms`)
-                return fileContentString
-            case 'w':
-                this.wordsOrigin.forEach(word => {
-                    fileContentString = fileContentString.concat(word.word, EOL)
-                })
-                console.log(`词条文本已生成，用时 ${new Date().getTime() - startPoint} ms`)
-                return fileContentString
             case 'rime_auto':
-                this.wordsOrigin.forEach(word => {
-                    fileContentString = fileContentString.concat(word.toFileString(seperator, false), EOL)
-                })
-                console.log(`词条文本已生成，用时 ${new Date().getTime() - startPoint} ms`)
-                return fileContentString
+                for (let i = 0; i < this.wordsOrigin.length; i++) {
+                    lines.push(this.wordsOrigin[i].toFileString(seperator, false))
+                }
+                break
+            case 'w':
+                for (let i = 0; i < this.wordsOrigin.length; i++) {
+                    lines.push(this.wordsOrigin[i].word)
+                }
+                break
+            default:
+                return ''
         }
+        const fileContentString = lines.length > 0 ? lines.join(EOL) + EOL : ''
+        console.log(`词条文本已生成，用时 ${Date.now() - startPoint} ms`)
+        return fileContentString
     }
 
     // 在 origin 中调换两个词条的位置
@@ -229,15 +275,19 @@ class DictOther {
             word1 = word2
             word2 = temp
         }
+        let idx1 = -1
+        let idx2 = -1
         for(let i=0; i<this.wordsOrigin.length; i++){
             let tempWord = this.wordsOrigin[i]
-            if (tempWord.isEqualTo(word1)){
-                this.wordsOrigin[i] = word2
+            if (idx1 === -1 && tempWord.isEqualTo(word1)){
+                idx1 = i
+            } else if (idx2 === -1 && tempWord.isEqualTo(word2)){
+                idx2 = i
             }
-            if (tempWord.isEqualTo(word2)){
-                this.wordsOrigin[i] = word1
-            }
+            if (idx1 !== -1 && idx2 !== -1) break
         }
+        if (idx1 !== -1) this.wordsOrigin[idx1] = word2
+        if (idx2 !== -1) this.wordsOrigin[idx2] = word1
     }
 
     // 从一条词条字符串中获取 word 对象

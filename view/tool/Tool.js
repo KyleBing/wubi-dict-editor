@@ -1,4 +1,4 @@
-const {shakeDom, shakeDomFocus, log, shuffle} = require('../../js/Utility')
+const {shakeDom, shakeDomFocus, log, shuffle, markNonReactive} = require('../../js/Utility')
 const {IS_IN_DEVELOP} = require('../../js/Global')
 const { applyAppearance, systemPrefersDark } = require('../../js/appearance')
 const path = require('path')
@@ -34,7 +34,8 @@ const app = {
             keywordUnwatch: null, // keyword watch 方法的撤消方法
             labelOfSaveBtn: '保存', // 保存按钮的文本
             heightContent: 0, // content 高度
-            words: [], // 显示的 words
+            words: markNonReactive([]), // 显示的 words
+            dictVersion: 0, // 非响应式词条数组变更时递增，用于刷新统计计数
 
             chosenWordIds: new Set(),
             chosenWordIdArray: [], // 对应上面的 set 内容
@@ -111,9 +112,12 @@ const app = {
             this.showTip('载入完成')
             // 载入新码表时，清除 word 保存 code
             this.word = ''
+            this.bumpDictVersion()
             this.refreshShowingWords()
             // this.search() // 配置项：切换码表是否自动搜索
-            ipcRenderer.send('ToolWindow:loadMainDict') // 请求主码表文件
+            if (!this.dictMain || !this.dictMain.fileName) {
+                ipcRenderer.send('ToolWindow:loadMainDict') // 请求主码表文件
+            }
         })
         ipcRenderer.on('saveFileSuccess', () => {
             this.labelOfSaveBtn = '保存成功'
@@ -139,8 +143,8 @@ const app = {
 
         // 载入主码表
         ipcRenderer.on('ToolWindow:setMainDict', (event, filename, res) => {
-            this.dictMain = new Dict(res, filename, '', true)
-            console.log('dictMain载入完成，包含词条：',this.dictMain.dictSetExceptCharacter.size)
+            this.dictMain = markNonReactive(new Dict(res, filename, '', true))
+            console.log('dictMain载入完成，包含词条：', this.dictMain.countDictOrigin)
         })
 
         // 配置相关
@@ -159,7 +163,7 @@ const app = {
 
         // 获取并设置字典文件
         ipcRenderer.on('setDictMap', (event, fileContent, fileName, filePath) => {
-            this.dictMap = new DictMap(null, fileContent)
+            this.dictMap = markNonReactive(new DictMap(null, fileContent))
         })
         ipcRenderer.send('getDictMap')
 
@@ -222,6 +226,11 @@ const app = {
                     return this.systemPrefersDark
             }
         },
+        // 当前词库总词条数（wordsOrigin 为非响应式数组，通过 dictVersion 触发更新）
+        dictCountOrigin(){
+            void this.dictVersion
+            return this.dict && this.dict.wordsOrigin ? this.dict.countDictOrigin : 0
+        },
         // 当前显示的 words 数量
         wordsCount(){
             if (this.dict.isGroupMode){
@@ -246,6 +255,15 @@ const app = {
     },
 
     methods: {
+        setShowingWords(list){
+            this.words = markNonReactive(list)
+        },
+        triggerWordsUpdate(){
+            this.words = markNonReactive(this.words.slice())
+        },
+        bumpDictVersion(){
+            this.dictVersion++
+        },
         // 关闭编辑词条面板
         closeEditWord(){
             this.wordEditing = null
@@ -301,11 +319,10 @@ const app = {
         },
 
         generateCodeForAllWords(){
-            this.dict.wordsOrigin.forEach(word => {
-                console.log(word)
-                word.setCode(this.dictMap.decodeWord(word.word))
-            })
-            console.log(this.dictMap)
+            const list = this.dict.wordsOrigin
+            for (let i = 0; i < list.length; i++) {
+                list[i].setCode(this.dictMap.decodeWord(list[i].word))
+            }
             this.refreshShowingWords()
             this.showTip('编码生成完成')
         },
@@ -342,24 +359,27 @@ const app = {
         // 筛选词条字数
         changeFilterWordLength(length){
             this.filterCharacterLength = parseInt(length)
-            this.words = this.dict.getWordsLengthOf(length)
+            this.setShowingWords(this.dict.getWordsLengthOf(length).slice())
         },
 
         // 查重
         checkRepetition(includeCharacter, isWithAllRepeatWord){
-            this.words = this.dict.getRepetitionWords(includeCharacter, isWithAllRepeatWord)
+            this.setShowingWords(this.dict.getRepetitionWords(includeCharacter, isWithAllRepeatWord))
         },
 
         // 去除权重为 0 的词条
         removePriority0(){
-            this.dict.wordsOrigin = this.dict.wordsOrigin.filter(item => item.priority !== '0')
-            this.words = this.dict.wordsOrigin
+            this.dict.wordsOrigin = markNonReactive(this.dict.wordsOrigin.filter(item => item.priority !== '0'))
+            this.bumpDictVersion()
+            this.setShowingWords(this.dict.wordsOrigin.slice())
         },
 
         // 去除主表已存在的词条
         removeWordsAlreadyInMainDict(){
-            this.dict.wordsOrigin = this.dict.wordsOrigin.filter(item => !this.dictMain.dictSetExceptCharacter.has(item.word))
-            this.words = this.dict.wordsOrigin
+            const mainWordSet = this.dictMain.dictSetExceptCharacter
+            this.dict.wordsOrigin = markNonReactive(this.dict.wordsOrigin.filter(item => !mainWordSet.has(item.word)))
+            this.bumpDictVersion()
+            this.setShowingWords(this.dict.wordsOrigin.slice())
         },
 
         // 载入码表文件
@@ -411,18 +431,17 @@ const app = {
             ipcRenderer.send('ToolWindow:LoadTargetDict', this.moveTargetFileList[fileIndex].path) // 载入当前 index 的文件内容
         },
         sort(){
-            let startPoint = new Date().getTime()
-            this.words.sort((a,b) => a.code < b.code ? -1: 1)
+            let startPoint = Date.now()
+            this.words.sort((a, b) => a.code < b.code ? -1 : (a.code > b.code ? 1 : 0))
+            this.triggerWordsUpdate()
             this.showTip('排序完成')
-            console.log(`排序用时 ${new Date().getTime() - startPoint} ms`)
+            console.log(`排序用时 ${Date.now() - startPoint} ms`)
         },
 
         // 全文乱序
         shuffleAll(){
-            this.words = shuffle(this.words)
-            // 只是为了让其响应数组数据的变化
-            this.words.push(new Word(19910123, 'gutu', '邴新科', 999, '临时词条'))
-            this.words.pop()
+            shuffle(this.words)
+            this.triggerWordsUpdate()
         },
 
         enterKeyPressed(){
@@ -438,17 +457,32 @@ const app = {
             this.chosenWordIds.clear()
             this.chosenWordIdArray = []
             this.activeGroupId = -1 // 切到【全部】标签页，展示所有搜索结果
-            let startPoint = new Date().getTime()
+            let startPoint = Date.now()
             if (this.code || this.word){
-                this.words = this.dict.wordsOrigin.filter(item => { // 获取包含 code 的记录
-                    switch (this.config.searchMethod){
-                        case "code": return item.code.includes(this.code);
-                        case "phrase": return item.word.includes(this.word);
-                        case "both": return item.code.includes(this.code) && item.word.includes(this.word)
-                        case "any": return item.code.includes(this.code) || item.word.includes(this.word)
+                const list = this.dict.wordsOrigin
+                const method = this.config && this.config.searchMethod
+                const code = this.code
+                const word = this.word
+                const matched = []
+                if (method === 'code') {
+                    for (let i = 0; i < list.length; i++) {
+                        if (list[i].code.includes(code)) matched.push(list[i])
                     }
-                })
-                console.log(`${this.code} ${this.word}: ` ,'搜索出', this.words.length, '条，', '用时: ', new Date().getTime() - startPoint, 'ms')
+                } else if (method === 'phrase') {
+                    for (let i = 0; i < list.length; i++) {
+                        if (list[i].word.includes(word)) matched.push(list[i])
+                    }
+                } else if (method === 'both') {
+                    for (let i = 0; i < list.length; i++) {
+                        if (list[i].code.includes(code) && list[i].word.includes(word)) matched.push(list[i])
+                    }
+                } else if (method === 'any') {
+                    for (let i = 0; i < list.length; i++) {
+                        if (list[i].code.includes(code) || list[i].word.includes(word)) matched.push(list[i])
+                    }
+                }
+                this.setShowingWords(matched)
+                console.log(`${this.code} ${this.word}: ` ,'搜索出', matched.length, '条，', '用时: ', Date.now() - startPoint, 'ms')
             } else { // 如果 code, word 为空，恢复原有数据
                 this.refreshShowingWords()
             }
@@ -458,7 +492,7 @@ const app = {
         refreshShowingWords(){
             this.chosenWordIds.clear()
             this.chosenWordIdArray = []
-            this.words = [...this.dict.wordsOrigin]
+            this.setShowingWords(this.dict.wordsOrigin.slice())
         },
         addNewWord(){
             if (!this.word){
@@ -467,6 +501,7 @@ const app = {
                 shakeDomFocus(this.$refs.domInputCode)
             } else {
                 this.dict.addWordToDictInOrder(new Word(this.dict.lastIndex++, this.code, this.word))
+                this.bumpDictVersion()
                 this.refreshShowingWords()
                 console.log(this.code, this.word)
             }
@@ -526,11 +561,13 @@ const app = {
             this.chosenWordIds.delete(wordId)
             this.chosenWordIdArray = [...this.chosenWordIds.values()]
             this.dict.deleteWords(new Set([wordId]))
+            this.bumpDictVersion()
             this.refreshShowingWords()
         },
         // 删除词条：多
         deleteWords(){
             this.dict.deleteWords(this.chosenWordIds)
+            this.bumpDictVersion()
             this.refreshShowingWords()
             this.chosenWordIds.clear() // 清空选中 wordID
             this.chosenWordIdArray = []
@@ -602,15 +639,19 @@ const app = {
 
         // 上移词条
         moveUp(id){
-            this.showTip(this.move(id, 'up'))
-            let temp = this.words.pop()
-            this.words.push(temp)
+            const msg = this.move(id, 'up')
+            this.showTip(msg)
+            if (msg === '' && this.words.length > 0) {
+                this.triggerWordsUpdate()
+            }
         },
         // 下移词条
         moveDown(id){
-            this.showTip(this.move(id, 'down'))
-            let temp = this.words.pop()
-            this.words.push(temp)
+            const msg = this.move(id, 'down')
+            this.showTip(msg)
+            if (msg === '' && this.words.length > 0) {
+                this.triggerWordsUpdate()
+            }
         },
         // 判断是否为第一个元素
         isFirstItem(id){
@@ -685,12 +726,8 @@ const app = {
         // 将选中的词条移动到指定码表
         moveWordsToTargetDict(){
             let wordsTransferring = this.dict.wordsOrigin.filter(item => this.chosenWordIds.has(item.id)) // 被转移的 [Word]
-            console.log('words transferring：', JSON.stringify(wordsTransferring))
 
             this.targetDict.addWordsInOrder(wordsTransferring, this.dropdownActiveGroupIndex)
-
-            this.words = [...this.dict.wordsOrigin]
-            console.log('after insert:( main:wordOrigin ):\n ', JSON.stringify(this.targetDict.wordsOrigin))
 
             this.deleteWords() // 删除当前词库已移动的词条
             this.saveToFile(this.targetDict, true)
@@ -754,7 +791,6 @@ const app = {
             if (newValue.length === 0){
                 this.showDropdown = false
             }
-            console.log('已选词条id: ', JSON.stringify(newValue))
         },
         showDropdown(newValue){
             if (!newValue){ // 窗口关闭时，重置 index

@@ -1,12 +1,91 @@
 // 字典对象
 const Word = require("./Word")
 const WordGroup = require("./WordGroup")
-const {shakeDom, log, shakeDomFocus, getUnicodeStringLength} = require('./Utility')
+const {getUnicodeStringLength, markNonReactive} = require('./Utility')
 const {parseDictFile, serializeDictYaml, dictToPlainObject} = require('./dictParseCore')
 
-const os = require('os')
 const EOL = '\n'
 
+const PARSE_OPTIONS = {
+    createWord: (id, code, word, priority, note, indicator) => new Word(id, code, word, priority, note, indicator),
+    createWordGroup: (id, groupName, words) => new WordGroup(id, groupName, words),
+}
+
+function compareByCode(a, b) {
+    if (a.code < b.code) return -1
+    if (a.code > b.code) return 1
+    return 0
+}
+
+function compareComparable(a, b) {
+    if (a.word !== b.word) return a.word < b.word ? -1 : 1
+    if (a.code !== b.code) return a.code < b.code ? -1 : 1
+    const idA = String(a.id)
+    const idB = String(b.id)
+    if (idA !== idB) return idA < idB ? -1 : 1
+    if (a.priority !== b.priority) return a.priority < b.priority ? -1 : 1
+    if (a.note !== b.note) return a.note < b.note ? -1 : 1
+    return 0
+}
+
+function comparePriorityAbove(a, b) {
+    if (a.code !== b.code) return a.code < b.code ? -1 : 1
+    if (a.priority !== b.priority) return a.priority > b.priority ? -1 : 1
+    return 0
+}
+
+function dedupeSortedById(list) {
+    const len = list.length
+    if (len <= 1) return list
+    let write = 1
+    for (let read = 1; read < len; read++) {
+        if (list[read].id !== list[write - 1].id) {
+            list[write++] = list[read]
+        }
+    }
+    list.length = write
+    return list
+}
+
+function findCodeInsertIndex(list, code) {
+    let low = 0
+    let high = list.length
+    while (low < high) {
+        const mid = (low + high) >>> 1
+        if (list[mid].code <= code) {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    return low
+}
+
+function insertWordsSorted(list, clones) {
+    if (clones.length === 0) return list
+    if (clones.length <= 16) {
+        for (let i = 0; i < clones.length; i++) {
+            const pos = findCodeInsertIndex(list, clones[i].code)
+            list.splice(pos, 0, clones[i])
+        }
+        return list
+    }
+    clones.sort(compareByCode)
+    const merged = new Array(list.length + clones.length)
+    let i = 0
+    let j = 0
+    let k = 0
+    while (i < list.length && j < clones.length) {
+        if (list[i].code <= clones[j].code) {
+            merged[k++] = list[i++]
+        } else {
+            merged[k++] = clones[j++]
+        }
+    }
+    while (i < list.length) merged[k++] = list[i++]
+    while (j < clones.length) merged[k++] = clones[j++]
+    return markNonReactive(merged)
+}
 
 class Dict {
     /**
@@ -21,22 +100,55 @@ class Dict {
         this.filePath = filePath || ''
         this.fileName = fileName || ''
         this.header = null
-        this.wordsOrigin = []
+        this.wordsOrigin = markNonReactive([])
         this.lastIndex = 0
         this.lastGroupIndex = 0
         this.isGroupMode = false
-        this.dictSetExceptCharacter = new Set()
-        this._codeIndex = new Map()
+        this._dictSetExceptCharacter = null
+        this._codeIndex = null
 
         if (parsed) {
             this.applyParsed(parsed, fileName, filePath)
         } else if (fileContent) {
-            this.applyParsed(parseDictFile(fileContent, isForceProcessInUngroupMode), fileName, filePath)
+            this.applyParsed(parseDictFile(fileContent, isForceProcessInUngroupMode, PARSE_OPTIONS), fileName, filePath)
         }
+    }
+
+    static get parseOptions() {
+        return PARSE_OPTIONS
     }
 
     static fromParsed(parsed, fileName, filePath) {
         return new Dict(null, fileName, filePath, false, parsed)
+    }
+
+    get dictSetExceptCharacter() {
+        if (!this._dictSetExceptCharacter) {
+            const set = new Set()
+            if (this.isGroupMode) {
+                for (let g = 0; g < this.wordsOrigin.length; g++) {
+                    const dict = this.wordsOrigin[g].dict
+                    for (let i = 0; i < dict.length; i++) {
+                        set.add(dict[i].word)
+                    }
+                }
+            } else {
+                for (let i = 0; i < this.wordsOrigin.length; i++) {
+                    set.add(this.wordsOrigin[i].word)
+                }
+            }
+            this._dictSetExceptCharacter = set
+        }
+        return this._dictSetExceptCharacter
+    }
+
+    set dictSetExceptCharacter(value) {
+        this._dictSetExceptCharacter = value
+    }
+
+    invalidateIndexes() {
+        this._codeIndex = null
+        this._dictSetExceptCharacter = null
     }
 
     applyParsed(parsed, fileName, filePath) {
@@ -47,38 +159,53 @@ class Dict {
         this.isGroupMode = parsed.isGroupMode
         this.lastIndex = parsed.lastIndex
         this.lastGroupIndex = parsed.lastGroupIndex
-        this.dictSetExceptCharacter = new Set(parsed.dictSetExceptCharacter || [])
+        this._dictSetExceptCharacter = parsed.dictSetExceptCharacter ? new Set(parsed.dictSetExceptCharacter) : null
+        this._codeIndex = null
 
-        if (parsed.isGroupMode) {
+        if (parsed.isHydrated) {
+            this.wordsOrigin = parsed.isGroupMode ? parsed.wordsOrigin : markNonReactive(parsed.wordsOrigin)
+        } else if (parsed.isGroupMode) {
             this.wordsOrigin = parsed.wordsOrigin.map(group => new WordGroup(
                 group.id,
                 group.groupName,
                 group.dict.map(w => new Word(w.id, w.code, w.word, w.priority, w.note, w.indicator || ''))
             ))
         } else {
-            this.wordsOrigin = parsed.wordsOrigin.map(w => new Word(
+            this.wordsOrigin = markNonReactive(parsed.wordsOrigin.map(w => new Word(
                 w.id, w.code, w.word, w.priority, w.note, w.indicator || ''
-            ))
+            )))
         }
-        this.buildCodeIndex()
     }
 
     buildCodeIndex() {
-        this._codeIndex = new Map()
+        const index = new Map()
         const addWord = (word) => {
-            if (!this._codeIndex.has(word.code)) {
-                this._codeIndex.set(word.code, [])
+            let bucket = index.get(word.code)
+            if (!bucket) {
+                bucket = []
+                index.set(word.code, bucket)
             }
-            this._codeIndex.get(word.code).push(word)
+            bucket.push(word)
         }
         if (this.isGroupMode) {
-            this.wordsOrigin.forEach(group => group.dict.forEach(addWord))
+            for (let g = 0; g < this.wordsOrigin.length; g++) {
+                const dict = this.wordsOrigin[g].dict
+                for (let i = 0; i < dict.length; i++) {
+                    addWord(dict[i])
+                }
+            }
         } else {
-            this.wordsOrigin.forEach(addWord)
+            for (let i = 0; i < this.wordsOrigin.length; i++) {
+                addWord(this.wordsOrigin[i])
+            }
         }
+        this._codeIndex = index
     }
 
     getWordsByCode(code) {
+        if (!this._codeIndex) {
+            this.buildCodeIndex()
+        }
         return this._codeIndex.get(code) || []
     }
 
@@ -89,9 +216,9 @@ class Dict {
     get countDictOrigin(){
         if (this.isGroupMode){
             let countOrigin = 0
-            this.wordsOrigin.forEach(group => {
-                countOrigin = countOrigin + group.dict.length
-            })
+            for (let i = 0; i < this.wordsOrigin.length; i++) {
+                countOrigin += this.wordsOrigin[i].dict.length
+            }
             return countOrigin
         } else {
             return this.wordsOrigin.length
@@ -100,20 +227,20 @@ class Dict {
 
     // 排序
     sort(groupIndex){
-        let startPoint = new Date().getTime()
+        let startPoint = Date.now()
         if (this.isGroupMode){ // group mode
             if (groupIndex !== -1){ // -1 代表全部
-                this.wordsOrigin[groupIndex].dict.sort((a,b) => a.code < b.code ? -1: 1)
+                this.wordsOrigin[groupIndex].dict.sort(compareByCode)
             } else {
-                this.wordsOrigin.forEach(group => {
-                    group.dict.sort((a,b) => a.code < b.code ? -1: 1)
-                })
+                for (let i = 0; i < this.wordsOrigin.length; i++) {
+                    this.wordsOrigin[i].dict.sort(compareByCode)
+                }
             }
         } else {
-            this.wordsOrigin.sort((a,b) => a.code < b.code ? -1: 1)
+            this.wordsOrigin.sort(compareByCode)
         }
-        console.log(`Sort 用时 ${new Date().getTime() - startPoint} ms`)
-        this.buildCodeIndex()
+        console.log(`Sort 用时 ${Date.now() - startPoint} ms`)
+        this.invalidateIndexes()
     }
 
     /**
@@ -123,104 +250,54 @@ class Dict {
      * @returns {*[]}
      */
     getRepetitionWords(filterSingleCharacter, isWithAllRepeatWord){
-        let startPoint = new Date().getTime()
+        let startPoint = Date.now()
         let wordMap = new Map()
-        let repetitionWords = []
+        let addedOrigin = isWithAllRepeatWord ? new Set() : null
+        let repeatedList = []
+        const collect = (word) => {
+            const matchedWord = wordMap.get(word.word)
+            if (matchedWord !== undefined) {
+                const charLen = getUnicodeStringLength(word.word)
+                if (filterSingleCharacter ? charLen === 1 : charLen > 1) {
+                    repeatedList.push(word)
+                    if (isWithAllRepeatWord && matchedWord && !addedOrigin.has(matchedWord.id)) {
+                        addedOrigin.add(matchedWord.id)
+                        repeatedList.push(matchedWord)
+                    }
+                }
+            } else {
+                wordMap.set(word.word, word)
+            }
+        }
+
         if (this.isGroupMode){
-            // 分组模式时
-            let groupRepeatedWords = []
-            this.wordsOrigin.forEach(wordGroup => {
-                wordGroup.dict.forEach(word => {
+            for (let g = 0; g < this.wordsOrigin.length; g++) {
+                const wordGroup = this.wordsOrigin[g]
+                const dict = wordGroup.dict
+                for (let i = 0; i < dict.length; i++) {
+                    const word = dict[i]
                     word.indicator = wordGroup.groupName  // +查重的每个词里都标记属于哪个分组
-                    if (filterSingleCharacter){
-                        if (wordMap.has(word.word) && getUnicodeStringLength(word.word) === 1){
-                            groupRepeatedWords.push(word)
-                            if (isWithAllRepeatWord){
-                                let matchedWord = wordMap.get(word.word) // 获取匹配到的原词条
-                                if (matchedWord){
-                                    // matchedWord.indicator = wordGroup.groupName
-                                    groupRepeatedWords.push(matchedWord)
-                                }
-                            }
-                        } else { // 如果 map 中没有这个词的记录，添加这个记录
-                            wordMap.set(word.word, word)
-                        }
-                    } else {
-                        if (wordMap.has(word.word) && getUnicodeStringLength(word.word) > 1){ // 单字没必要查重，所以这里只搜索 2 个字以上的词
-                            groupRepeatedWords.push(word)
-                            if (isWithAllRepeatWord) {
-                                let matchedWord = wordMap.get(word.word)
-                                if (matchedWord){
-                                    // matchedWord.indicator = wordGroup.groupName
-                                    groupRepeatedWords.push(matchedWord)
-                                }
-                            }
-                        } else { // 如果 map 中没有这个词的记录，添加这个记录
-                            wordMap.set(word.word, word)
-                        }
-                    }
-                })
-            })
-            repetitionWords.push(new WordGroup(999, '重复的词条', groupRepeatedWords))
-        } else {
-            this.wordsOrigin.forEach(word => {
-                if (filterSingleCharacter){
-                    if (wordMap.has(word.word) && getUnicodeStringLength(word.word) === 1){
-                        repetitionWords.push(word)
-                        if (isWithAllRepeatWord) {
-                            let matchedWord = wordMap.get(word.word)
-                            if (matchedWord) repetitionWords.push(matchedWord)
-                        }
-                    } else { // 如果 map 中没有这个词的记录，添加这个记录
-                        wordMap.set(word.word, word)
-                    }
-                } else {
-                    if (wordMap.has(word.word) && getUnicodeStringLength(word.word) > 1){ // 单字没必要查重，所以这里只搜索 2 个字以上的词
-                        repetitionWords.push(word)
-                        if (isWithAllRepeatWord) {
-                            let matchedWord = wordMap.get(word.word)
-                            if (matchedWord) repetitionWords.push(matchedWord)
-                        }
-                    } else { // 如果 map 中没有这个词的记录，添加这个记录
-                        wordMap.set(word.word, word)
-                    }
-                }
-            })
-        }
-
-        if(this.isGroupMode){
-            // 排序后再去除重复项
-            repetitionWords[0].dict.sort((a, b) => {
-                // console.log(a.word + a.code, b.word + b.code)
-                return (a.toComparableString()) > (b.toComparableString())  ? 1 : -1
-            })
-            console.log('重复词条数量:未去重之前 ', repetitionWords[0].dict.length)
-            for (let i = 0; i < repetitionWords[0].dict.length - 1; i++) {
-                if (repetitionWords[0].dict[i].id === repetitionWords[0].dict[i + 1].id ) {
-                    repetitionWords[0].dict.splice(i,1)
-                    i = i - 1
+                    collect(word)
                 }
             }
         } else {
-            // 排序后再去除重复项
-            repetitionWords.sort((a, b) => {
-                // console.log(a.word + a.code, b.word + b.code)
-                return (a.toComparableString()) > (b.toComparableString())  ? 1 : -1
-            })
-            console.log('重复词条数量:未去重之前 ', repetitionWords.length)
-            for (let i = 0; i < repetitionWords.length - 1; i++) {
-                if (repetitionWords[i].id === repetitionWords[i + 1].id ) {
-                    repetitionWords.splice(i,1)
-                    i = i - 1
-                }
+            for (let i = 0; i < this.wordsOrigin.length; i++) {
+                collect(this.wordsOrigin[i])
             }
         }
 
-        console.log(`查重完成，用时 ${new Date().getTime() - startPoint} ms`)
+        repeatedList.sort(compareComparable)
+        console.log('重复词条数量:未去重之前 ', repeatedList.length)
+        dedupeSortedById(repeatedList)
+
+        const repetitionWords = this.isGroupMode
+            ? [new WordGroup(999, '重复的词条', repeatedList)]
+            : repeatedList
+
+        console.log(`查重完成，用时 ${Date.now() - startPoint} ms`)
         console.log('词条字典数量: ', wordMap.size)
-        console.log('重复词条数量: ', repetitionWords.length)
-        console.log('重复 + 词条字典 = ', repetitionWords.length + wordMap.size)
-        console.log('处理之后的：', repetitionWords)
+        console.log('重复词条数量: ', repeatedList.length)
+        console.log('重复 + 词条字典 = ', repeatedList.length + wordMap.size)
         return repetitionWords
     }
 
@@ -230,44 +307,39 @@ class Dict {
      * @returns {*[]}
      */
     getRepeatedWordsWithSameCode(){
-        let startPoint = new Date().getTime()
+        let startPoint = Date.now()
         let codeMap = new Map()
+        let addedSingle = new Set()
         let repetitionWords = []
 
         // 生成单字 code map
-        this.wordsOrigin
-            .filter(word => getUnicodeStringLength(word.word) === 1)
-            .forEach(word => {
+        for (let i = 0; i < this.wordsOrigin.length; i++) {
+            const word = this.wordsOrigin[i]
+            if (getUnicodeStringLength(word.word) === 1) {
                 codeMap.set(word.code, word)
-            })
-
-        this.wordsOrigin.forEach(word => {
-            if (codeMap.has(word.code) && getUnicodeStringLength(word.word) > 1){
-                repetitionWords.push(word) // 添加词条
-                let matchedWord = codeMap.get(word.code)
-                if (matchedWord) repetitionWords.push(matchedWord) // 同时添加跟这个词条相同编码的单字
-            }
-        })
-
-        // 排序
-        repetitionWords.sort((a, b) => {
-            // console.log(a.word + a.code, b.word + b.code)
-            return (a.isPriorityAbove(b))  ? -1 : 1
-        })
-        for (let i = 0; i < repetitionWords.length - 1; i++) {
-            if (repetitionWords[i].id === repetitionWords[i + 1].id ) {
-                repetitionWords.splice(i,1)
-                i = i - 1
             }
         }
 
-        console.log('重复词条数量:未去重之前 ', repetitionWords.length)
+        for (let i = 0; i < this.wordsOrigin.length; i++) {
+            const word = this.wordsOrigin[i]
+            const matchedWord = codeMap.get(word.code)
+            if (matchedWord && getUnicodeStringLength(word.word) > 1) {
+                repetitionWords.push(word) // 添加词条
+                if (!addedSingle.has(matchedWord.id)) {
+                    addedSingle.add(matchedWord.id)
+                    repetitionWords.push(matchedWord) // 同时添加跟这个词条相同编码的单字
+                }
+            }
+        }
 
-        console.log(`查重完成，用时 ${new Date().getTime() - startPoint} ms`)
+        // 排序并去重
+        repetitionWords.sort(comparePriorityAbove)
+        dedupeSortedById(repetitionWords)
+
+        console.log(`查重完成，用时 ${Date.now() - startPoint} ms`)
         console.log('词条字典数量: ', codeMap.size)
         console.log('重复词条数量: ', repetitionWords.length)
         console.log('重复 + 词条字典 = ', repetitionWords.length + codeMap.size)
-        console.log('处理之后的：', repetitionWords)
         return repetitionWords
     }
 
@@ -281,31 +353,22 @@ class Dict {
     addCommonPriority(){
         this.sort()
 
-        // 1. 将词条根据编码划分成不同分组数组
-        let finalWordGroup = [
-            // {code: 'ggtt', words: [Word]}
-        ]
-
-        let lastCode = ''
-        this.wordsOrigin.forEach(word => {
-            if (lastCode === word.code){
-                finalWordGroup[finalWordGroup.length - 1].words.push(word)
-            } else {
-                finalWordGroup.push({code: word.code, words: [word]})
-                lastCode = word.code
-            }
-        })
-
-        // 2. 给每个 word 指定需要的权重
         const PRIORITY_GAP = 10
-        finalWordGroup.forEach(wordGroupItem => {
-            let wordCount = wordGroupItem.words.length
-            wordGroupItem.words.forEach((word, index) => {
-                word.priority = PRIORITY_GAP * (wordCount - index)
-            })
-        })
-        // console.log(finalWordGroup.filter(item => item.words.length > 1))
-
+        const words = this.wordsOrigin
+        const len = words.length
+        let start = 0
+        while (start < len) {
+            const code = words[start].code
+            let end = start + 1
+            while (end < len && words[end].code === code) {
+                end++
+            }
+            const count = end - start
+            for (let i = 0; i < count; i++) {
+                words[start + i].priority = PRIORITY_GAP * (count - i)
+            }
+            start = end
+        }
     }
 
     /**
@@ -321,79 +384,62 @@ class Dict {
                 let newWordGroup = new WordGroup(this.lastGroupIndex++,'- 未命名 -',[word])
                 this.wordsOrigin.unshift(newWordGroup) // 添加到第一组
             }
+            this.lastIndex = this.lastIndex + 1
+            this.invalidateIndexes()
         } else {
             this.addWordToDictInOrder(word)
         }
-        this.lastIndex = this.lastIndex + 1
-        this.buildCodeIndex()
     }
 
     // 依次序添加 words
     addWordsInOrder(words, groupIndex){
-        let startPoint = new Date().getTime()
+        let startPoint = Date.now()
+        const clones = words.map(word => {
+            const wordInsert = word.clone()
+            wordInsert.setId(this.lastIndex++)
+            return wordInsert
+        })
         if (this.isGroupMode && groupIndex !== -1){
-            this.addWordToDictInOrderWithGroup(words, groupIndex)
+            this.wordsOrigin[groupIndex].dict = insertWordsSorted(this.wordsOrigin[groupIndex].dict, clones)
         } else {
-            words.forEach(word => {
-                this.addWordToDictInOrder(word)
-            })
+            this.wordsOrigin = insertWordsSorted(this.wordsOrigin, clones)
         }
-        console.log(`添加 ${words.length } 条词条到指定码表, 用时 ${new Date().getTime() - startPoint} ms`)
-        this.buildCodeIndex()
+        console.log(`添加 ${words.length } 条词条到指定码表, 用时 ${Date.now() - startPoint} ms`)
+        this.invalidateIndexes()
     }
 
     // 依次序添加 word
     addWordToDictInOrder(word){
-        let insetPosition = null // 插入位置 index
-        for (let i=0; i<this.wordsOrigin.length-1; i++){ // -1 为了避免下面 i+1 为 undefined
-            if (word.code >= this.wordsOrigin[i]  && word.code <= this.wordsOrigin[i+1].code){
-                insetPosition = i + 1
-                break
-            }
-        }
-        if (!insetPosition){  // 没有匹配到任何位置，添加到结尾
-            insetPosition = this.wordsOrigin.length
-        }
-        let wordInsert = word.clone() // 断开与别一个 dict 的引用链接，新建一个 word 对象，不然两个 dict 引用同一个 word
+        const wordInsert = word.clone() // 断开与别一个 dict 的引用链接，新建一个 word 对象，不然两个 dict 引用同一个 word
         wordInsert.setId(this.lastIndex++) // 给新的 words 一个新的唯一 id
+        const insetPosition = findCodeInsertIndex(this.wordsOrigin, wordInsert.code)
         this.wordsOrigin.splice(insetPosition, 0, wordInsert)
-        this.buildCodeIndex()
+        this.invalidateIndexes()
     }
 
 
     // 依次序添加 word groupMode
     addWordToDictInOrderWithGroup(words, groupIndex){
-        let dictWords = this.wordsOrigin[groupIndex].dict
-        console.log('TODO: add to group')
-        words.forEach(word => {
-            let insetPosition = null // 插入位置 index
-            for (let i=0; i<dictWords.length-1; i++){ // -1 为了避免下面 i+1 为 undefined
-                if (word.code >= dictWords[i].code  && word.code <= dictWords[i+1].code){
-                    insetPosition = i + 1
-                    break
-                }
-            }
-            if (!insetPosition){  // 没有匹配到任何位置，添加到结尾
-                insetPosition = dictWords.length
-            }
-            let wordInsert = word.clone() // 断开与别一个 dict 的引用链接，新建一个 word 对象，不然两个 dict 引用同一个 word
+        const clones = words.map(word => {
+            const wordInsert = word.clone()
             wordInsert.id = this.lastIndex++ // 使用全局递增 id，避免跨分组出现重复 id
-            dictWords.splice(insetPosition, 0, wordInsert)
+            return wordInsert
         })
-        this.buildCodeIndex()
+        this.wordsOrigin[groupIndex].dict = insertWordsSorted(this.wordsOrigin[groupIndex].dict, clones)
+        this.invalidateIndexes()
     }
 
 
     // 删除词条（分组模式下保留空分组）
     deleteWords(wordIdSet){
         if (this.isGroupMode){
-            this.wordsOrigin.forEach((group) => {
-                group.dict = group.dict.filter(item => !wordIdSet.has(item.id))
-            })
+            for (let i = 0; i < this.wordsOrigin.length; i++) {
+                this.wordsOrigin[i].dict = markNonReactive(this.wordsOrigin[i].dict.filter(item => !wordIdSet.has(item.id)))
+            }
         } else {
-            this.wordsOrigin = this.wordsOrigin.filter(item => !wordIdSet.has(item.id))
+            this.wordsOrigin = markNonReactive(this.wordsOrigin.filter(item => !wordIdSet.has(item.id)))
         }
-        this.buildCodeIndex()
+        this.invalidateIndexes()
     }
 
     addGroupBeforeId(groupIndex){
@@ -404,10 +450,11 @@ class Dict {
     deleteGroup(groupId){
         console.log('要删除的分组 id: ',groupId)
         this.wordsOrigin = this.wordsOrigin.filter(group => group.id !== groupId)
+        this.invalidateIndexes()
     }
     // 转为 yaml String
     toYamlString(){
-        return serializeDictYaml(this.toPlainObject())
+        return serializeDictYaml(this)
     }
 
 
@@ -419,15 +466,19 @@ class Dict {
             word1 = word2
             word2 = temp
         }
+        let idx1 = -1
+        let idx2 = -1
         for(let i=0; i<this.wordsOrigin.length; i++){
             let tempWord = this.wordsOrigin[i]
-            if (tempWord.isEqualTo(word1)){
-                this.wordsOrigin[i] = word2
+            if (idx1 === -1 && tempWord.isEqualTo(word1)){
+                idx1 = i
+            } else if (idx2 === -1 && tempWord.isEqualTo(word2)){
+                idx2 = i
             }
-            if (tempWord.isEqualTo(word2)){
-                this.wordsOrigin[i] = word1
-            }
+            if (idx1 !== -1 && idx2 !== -1) break
         }
+        if (idx1 !== -1) this.wordsOrigin[idx1] = word2
+        if (idx2 !== -1) this.wordsOrigin[idx2] = word1
     }
 
 }

@@ -25,13 +25,35 @@ function shakeDomFocus(dom){
     dom.focus()
 }
 
+// 标记大数组或无需响应的对象跳过 Vue 2 响应式劫持（兼容 2.7 的 __v_skip 与 2.6 的 _isVue）
+function markNonReactive(value){
+    if (value && typeof value === 'object') {
+        if (!Object.prototype.hasOwnProperty.call(value, '__v_skip')) {
+            Object.defineProperty(value, '__v_skip', { value: true, enumerable: false })
+        }
+        if (!Object.prototype.hasOwnProperty.call(value, '_isVue')) {
+            Object.defineProperty(value, '_isVue', { value: true, enumerable: false })
+        }
+    }
+    return value
+}
+
 // 获取字符串的实际 unicode 长度，如：一个 emoji 表情的正确长度应该为 1
 function getUnicodeStringLength(str){
-    let wordLength = 0
-    for(let letter of str){
-        wordLength = wordLength + 1
+    if (!str) return 0
+    const len = str.length
+    let count = len
+    for (let i = 0; i < len; i++){
+        const code = str.charCodeAt(i)
+        if (code >= 0xD800 && code <= 0xDBFF && i + 1 < len){
+            const next = str.charCodeAt(i + 1)
+            if (next >= 0xDC00 && next <= 0xDFFF){
+                count--
+                i++
+            }
+        }
     }
-    return wordLength
+    return count
 }
 
 /**
@@ -77,5 +99,5 @@ function dateFormatter(date, formatString) {
 
 
 module.exports = {
-    shakeDom, shakeDomFocus, getUnicodeStringLength, dateFormatter, shuffle
+    shakeDom, shakeDomFocus, getUnicodeStringLength, dateFormatter, shuffle, markNonReactive
 }

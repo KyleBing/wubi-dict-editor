@@ -1,4 +1,4 @@
-const {shakeDom, shakeDomFocus, log, dateFormatter, getUnicodeStringLength} = require('../../js/Utility')
+const {shakeDom, shakeDomFocus, log, dateFormatter, getUnicodeStringLength, markNonReactive} = require('../../js/Utility')
 const {IS_IN_DEVELOP, BASE_URL, DEFAULT_CONFIG} = require('../../js/Global')
 const { applyAppearance, normalizeFontSize, systemPrefersDark } = require('../../js/appearance')
 
@@ -54,7 +54,8 @@ const app = {
             keywordUnwatch: null, // keyword watch 方法的撤消方法
             labelOfSaveBtn: '保存', // 保存按钮的文本
             heightContent: 0, // content 高度
-            words: [], // 显示的 words
+            words: markNonReactive([]), // 显示的 words
+            dictVersion: 0, // 非响应式词条数组变更时递增，用于刷新统计计数
 
             chosenWordIds: new Set(),
             chosenWordIdArray: [], // 对应上面的 set 内容
@@ -143,6 +144,9 @@ const app = {
                 this.$refs.domBtnSave.classList.remove('btn-green')
                 this.labelOfSaveBtn = '保存'
             }, 2000)
+            if (this.config && filename === this.config.mainDictFileName) {
+                this.dictMain = (this.dict && this.dict.fileName === filename) ? this.dict : {}
+            }
             // 自动同步自己的写回不再排队，避免来回上传。
             if (this.autoSyncApplying) {
                 this.autoSyncApplying = false
@@ -229,6 +233,9 @@ const app = {
             if (this.config.pinyinDictFileName !== config.pinyinDictFileName) {
                 this.pinyinDict = null
             }
+            if (this.config.mainDictFileName !== config.mainDictFileName) {
+                this.dictMain = {}
+            }
             this.config = config
             this.normalizeEditorConfig(this.config)
             applyAppearance(this.config)
@@ -242,7 +249,7 @@ const app = {
 
         // 获取并设置字典文件
         ipcRenderer.on('setDictMap', (event, fileContent, fileName, filePath) => {
-            this.dictMap = new DictMap(null, fileContent)
+            this.dictMap = markNonReactive(new DictMap(null, fileContent))
         })
 
         // 同步: 获取内容做对比（先看差异再决定方向）
@@ -256,7 +263,7 @@ const app = {
                 this.showTip('云端尚无该词库备份')
                 return
             }
-            this.dictSync = new Dict(res.data.content, res.data.title)
+            this.dictSync = markNonReactive(new Dict(res.data.content, res.data.title))
             this.syncDiffResult = compareDicts(this.dict, this.dictSync)
             // 优先展示有差异的 tab
             if (this.syncDiffResult.onlyLocal.length) this.syncDiffTab = 'onlyLocal'
@@ -286,7 +293,7 @@ const app = {
                 console.log('MainWindow:sync.save')
             } else {
                 this.showTip('下载成功')
-                this.dictSync = new Dict(res.data.content, res.data.title)
+                this.dictSync = markNonReactive(new Dict(res.data.content, res.data.title))
                 this.syncDictWords()
                 console.log(this.dictSync)
             }
@@ -312,6 +319,7 @@ const app = {
                 this.showTip('下载成功')
                 let filePath = this.dict.filePath
                 this.dict = new Dict(res.data.content, res.data.title, this.dict.filePath)
+                this.bumpDictVersion()
                 this.refreshShowingWords()
                 console.log(this.dict)
             }
@@ -482,6 +490,11 @@ const app = {
                     return this.systemPrefersDark
             }
         },
+        // 当前词库总词条数（wordsOrigin 为非响应式数组，通过 dictVersion 触发更新）
+        dictCountOrigin(){
+            void this.dictVersion
+            return this.dict && this.dict.wordsOrigin ? this.dict.countDictOrigin : 0
+        },
         // 当前显示的 words 数量
         wordsCount(){
             if (this.dict.isGroupMode){
@@ -539,7 +552,7 @@ const app = {
                     })
                 })
             })
-            return items
+            return markNonReactive(items)
         },
         pinyinAddButtonLabel(){
             if (!this.isPinyinAddBusy) {
@@ -555,20 +568,29 @@ const app = {
         },
     },
     methods: {
+        setShowingWords(list){
+            this.words = markNonReactive(list)
+        },
+        triggerWordsUpdate(){
+            this.words = markNonReactive(this.words.slice())
+        },
+        bumpDictVersion(){
+            this.dictVersion++
+        },
         loadDictFromContent(fileContent, fileName, filePath, isForceProcessInUngroupMode = false, targetKey = 'dict'){
             if (targetKey === 'dict') {
                 this.isDictLoading = true
             }
-            return parseDictAsync(fileContent, isForceProcessInUngroupMode)
+            return parseDictAsync(fileContent, isForceProcessInUngroupMode, Dict.parseOptions)
                 .then(parsed => {
                     const dict = Dict.fromParsed(parsed, fileName, filePath)
                     if (targetKey === 'dictMain') {
-                        this.dictMain = dict
+                        this.dictMain = markNonReactive(dict)
                         console.log('主码表词条数量：', this.dictMain.wordsOrigin.length)
                     } else if (targetKey === 'targetDict') {
                         this.targetDict = dict
                     } else if (targetKey === 'pinyinDict') {
-                        this.pinyinDict = dict
+                        this.pinyinDict = markNonReactive(dict)
                         if (this.pendingAddToPinyin) {
                             this.pendingAddToPinyin = false
                             const wordsSelected = this.getSelectedWords()
@@ -578,8 +600,14 @@ const app = {
                     } else {
                         this.dict = dict
                         this.word = ''
+                        this.bumpDictVersion()
                         this.refreshShowingWords()
-                        ipcRenderer.send('loadMainDict')
+                        const mainDictFileName = this.config && this.config.mainDictFileName
+                        if (mainDictFileName && dict.fileName === mainDictFileName) {
+                            this.dictMain = dict
+                        } else if (!this.dictMain || !this.dictMain.fileName || (mainDictFileName && this.dictMain.fileName !== mainDictFileName)) {
+                            ipcRenderer.send('loadMainDict')
+                        }
                         this.checkFileBackupExistence()
                         // 先记下打开时的内容当基线，后面的删除才能和云端区分开。
                         this.ensureSyncBase(dict).finally(() => {
@@ -612,7 +640,7 @@ const app = {
             }
         },
         buildSearchGroupView(groupItem, code, word){
-            const dict = groupItem.dict.filter(item => this.matchesSearch(item, code, word))
+            const dict = markNonReactive(this.filterWordsBySearch(groupItem.dict, code, word))
             if (dict.length === 0) {
                 return null
             }
@@ -629,14 +657,15 @@ const app = {
                 this.wordsRedundancy = []
                 return
             }
-            const wordsMainDictRedundancy = (this.dictMain?.getWordsByCode(normalizedCode) || []).map(item => {
-                item.origin = this.fileNameListMap.get(this.config.mainDictFileName)
-                return item
-            })
-            const wordsCurrentDictRedundancy = (this.dict?.getWordsByCode(normalizedCode) || []).map(item => {
-                item.origin = '当前码表'
-                return item
-            })
+            const mainOrigin = this.fileNameListMap.get(this.config.mainDictFileName)
+            const wordsMainDictRedundancy = (this.dictMain?.getWordsByCode ? this.dictMain.getWordsByCode(normalizedCode) : []).map(item => ({
+                ...item,
+                origin: mainOrigin,
+            }))
+            const wordsCurrentDictRedundancy = (this.dict?.getWordsByCode ? this.dict.getWordsByCode(normalizedCode) : []).map(item => ({
+                ...item,
+                origin: '当前码表',
+            }))
             this.wordsRedundancy = wordsMainDictRedundancy.concat(wordsCurrentDictRedundancy)
         },
         // 显示 | 隐藏 移动到文件的列表
@@ -762,7 +791,8 @@ const app = {
                             })
                         this.dict.isGroupMode = true
                         this.dict.wordsOrigin = wordGroups
-                        this.dict.buildCodeIndex()
+                        this.dict.invalidateIndexes()
+                        this.bumpDictVersion()
                         this.refreshShowingWords()
                         // 拉取成功后写回当前扩展词库文件
                         this.saveToFile(this.dict)
@@ -919,10 +949,11 @@ const app = {
         },
         addPriority(){
             this.dict.addCommonPriority()
+            this.refreshShowingWords()
         },
         generateSqlFile(){
-            let sqlArray = this.dict.wordsOrigin.map(word => {
-                let timeNow = dateFormatter(new Date())
+            const timeNow = dateFormatter(new Date())
+            const sqlArray = this.dict.wordsOrigin.map(word => {
                 return `INSERT into wubi_words(word, code, priority, date_create, comment, user_init, user_modify, category_id)
                     VALUES(
                         '${word.word}','${word.code}',${word.priority || 0},'${timeNow}','${word.note}', 3, 3, 1);`
@@ -940,21 +971,45 @@ const app = {
                 default: break;
             }
         },
+        // 按当前搜索模式批量过滤，避免在 80 万词循环内重复分发 switch
+        filterWordsBySearch(list, code, word){
+            const method = this.config && this.config.searchMethod
+            const matched = []
+            if (method === 'code') {
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i].code.includes(code)) matched.push(list[i])
+                }
+            } else if (method === 'phrase') {
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i].word.includes(word)) matched.push(list[i])
+                }
+            } else if (method === 'both') {
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i].code.includes(code) && list[i].word.includes(word)) matched.push(list[i])
+                }
+            } else {
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i].code.includes(code) || list[i].word.includes(word)) matched.push(list[i])
+                }
+            }
+            return matched
+        },
         // 通过 code, word 筛选词条
         search(){
             this.chosenWordIds.clear()
             this.chosenWordIdArray = []
             this.activeGroupId = -1 // 切到【全部】标签页，展示所有搜索结果
-            let startPoint = new Date().getTime()
+            let startPoint = Date.now()
             if (this.code || this.word){
                 if (this.dict.isGroupMode){
-                    this.words = this.dict.wordsOrigin
+                    this.setShowingWords(this.dict.wordsOrigin
                         .map(groupItem => this.buildSearchGroupView(groupItem, this.code, this.word))
-                        .filter(Boolean)
-                    console.log('用时: ', new Date().getTime() - startPoint, 'ms')
+                        .filter(Boolean))
+                    console.log('用时: ', Date.now() - startPoint, 'ms')
                 } else {
-                    this.words = this.dict.wordsOrigin.filter(item => this.matchesSearch(item, this.code, this.word))
-                    console.log(`${this.code} ${this.word}: ` ,'搜索出', this.words.length, '条，', '用时: ', new Date().getTime() - startPoint, 'ms')
+                    const matched = this.filterWordsBySearch(this.dict.wordsOrigin, this.code, this.word)
+                    this.setShowingWords(matched)
+                    console.log(`${this.code} ${this.word}: ` ,'搜索出', matched.length, '条，', '用时: ', Date.now() - startPoint, 'ms')
                 }
 
             } else { // 如果 code, word 为空，恢复原有数据
@@ -965,12 +1020,12 @@ const app = {
         // 查重
         checkRepetition(includeCharacter, isWithAllRepeatWord, isWithAllType){
             this.setGroupId(-1) // 高亮分组定位到 【全部】
-            this.words = this.dict.getRepetitionWords(includeCharacter, isWithAllRepeatWord, isWithAllType)
+            this.setShowingWords(this.dict.getRepetitionWords(includeCharacter, isWithAllRepeatWord, isWithAllType))
         },
 
         // 查询所有与单字重复的词条
         checkRepeatedWordWithSameCode(){
-            this.words = this.dict.getRepeatedWordsWithSameCode()
+            this.setShowingWords(this.dict.getRepeatedWordsWithSameCode())
         },
 
         // 词组编码查错
@@ -1006,7 +1061,7 @@ const app = {
             } else {
                 errorWordOrigin = errorWords
             }
-            this.words = errorWordOrigin
+            this.setShowingWords(errorWordOrigin)
         },
 
 
@@ -1042,66 +1097,52 @@ const app = {
             } else {
                 errorWordOrigin = errorWords
             }
-            this.words = errorWordOrigin
+            this.setShowingWords(errorWordOrigin)
         },
 
 
         // 选中词条纠错
         correctErrorWords(){
-            let timeStart = new Date().getTime()
+            let timeStart = Date.now()
             let correctionCount = 0
             let errorCount = 0
-            this.chosenWordIds.forEach(id => {
-                if (this.dict.isGroupMode){
-                    // 分组模式时
-                    this.words.forEach(wordGroup => {
-                        wordGroup.dict.forEach(item => {
-                            if (item.id === id){
-                                if (getUnicodeStringLength(item.word) === 1){ // 单字时
-                                    let correctCode = this.dictMap.decodeWordSingle(`${item.word}-${item.code.length}`)
-                                    if (correctCode){
-                                        item.setCode(correctCode)
-                                        correctionCount = correctionCount + 1
-                                    } else {
-                                        item.setCode('orz')
-                                        errorCount = errorCount + 1
-                                    }
-                                } else {
-                                    let correctCode = this.dictMap.decodeWord(item.word)
-                                    if (correctCode){
-                                        item.setCode(correctCode)
-                                        correctionCount = correctionCount + 1
-                                    }
-                                }
-                            }
-                        })
-                    })
+            const chosen = this.chosenWordIds
+            const correctItem = (item) => {
+                if (!chosen.has(item.id)) return
+                if (getUnicodeStringLength(item.word) === 1){ // 单字时
+                    let correctCode = this.dictMap.decodeWordSingle(`${item.word}-${item.code.length}`)
+                    if (correctCode){
+                        item.setCode(correctCode)
+                        correctionCount++
+                    } else {
+                        item.setCode('orz')
+                        errorCount++
+                    }
                 } else {
-                    // 非分组模式时
-                    this.words.forEach(item => {
-                        if (item.id === id){
-                            if (getUnicodeStringLength(item.word) === 1){ // 单字时
-                                let correctCode = this.dictMap.decodeWordSingle(`${item.word}-${item.code.length}`)
-                                if (correctCode){
-                                    item.setCode(correctCode)
-                                    correctionCount = correctionCount + 1
-                                } else {
-                                    item.setCode('orz')
-                                    errorCount = errorCount + 1
-                                }
-                            } else {
-                                let correctCode = this.dictMap.decodeWord(item.word)
-                                if (correctCode){
-                                    item.setCode(correctCode)
-                                    correctionCount = correctionCount + 1
-                                }
-                            }
-                        }
-                    })
+                    let correctCode = this.dictMap.decodeWord(item.word)
+                    if (correctCode){
+                        item.setCode(correctCode)
+                        correctionCount++
+                    }
                 }
-            })
+            }
+            if (this.dict.isGroupMode){
+                for (let g = 0; g < this.words.length; g++) {
+                    const dict = this.words[g].dict
+                    for (let i = 0; i < dict.length; i++) {
+                        correctItem(dict[i])
+                    }
+                }
+            } else {
+                for (let i = 0; i < this.words.length; i++) {
+                    correctItem(this.words[i])
+                }
+            }
+            if (correctionCount + errorCount > 0 && this.dict.invalidateIndexes) {
+                this.dict.invalidateIndexes()
+            }
 
-            console.log(`用时：${new Date().getTime() - timeStart} ms`)
+            console.log(`用时：${Date.now() - timeStart} ms`)
             console.log(`显示词条数为： ${this.chosenWordIds.size}，纠正：${correctionCount} 个，需要删除：${errorCount} 个`)
         },
 
@@ -1109,11 +1150,13 @@ const app = {
         // 添加新组
         addGroupBeforeId(groupIndex){
             this.dict.addGroupBeforeId(groupIndex)
+            this.bumpDictVersion()
             this.refreshShowingWords()
         },
         deleteGroup(groupId){
             this.dict.deleteGroup(groupId)
             this.activeGroupId = - 1 // 不管删除哪个分组，之后都指向全部
+            this.bumpDictVersion()
             this.refreshShowingWords()
         },
         // 设置当前显示的 分组
@@ -1132,15 +1175,15 @@ const app = {
             console.log('已选中的 groupIndex: ',this.activeGroupId, typeof this.activeGroupId)
             if (this.dict.isGroupMode){
                 if (Number(this.activeGroupId) === -1){
-                    this.words = [...this.dict.wordsOrigin]
+                    this.setShowingWords(this.dict.wordsOrigin.slice())
                 } else {
                     if (this.activeGroupId > this.dict.wordsOrigin.length - 1) {
                         this.activeGroupId = this.dict.wordsOrigin.length - 1
                     }
-                    this.words = [this.dict.wordsOrigin[this.activeGroupId]]
+                    this.setShowingWords([this.dict.wordsOrigin[this.activeGroupId]])
                 }
             } else {
-                this.words = [...this.dict.wordsOrigin]
+                this.setShowingWords(this.dict.wordsOrigin.slice())
             }
         },
         addNewWord(){
@@ -1153,6 +1196,7 @@ const app = {
                     new Word(this.dict.lastIndex, this.code, this.word, this.priority, this.note) ,
                     this.activeGroupId
                 )
+                this.bumpDictVersion()
                 this.refreshShowingWords()
                 console.log(this.code, this.word, this.priority, this.note, this.activeGroupId)
                 if (this.config.autoDeployOnAdd){
@@ -1231,12 +1275,14 @@ const app = {
             this.chosenWordIds.delete(wordId)
             this.chosenWordIdArray = [...this.chosenWordIds.values()]
             this.dict.deleteWords(new Set([wordId]))
+            this.bumpDictVersion()
             this.refreshShowingWords()
             if(this.config.autoDeployOnDelete){ this.saveToFile(this.dict) }
         },
         // 删除词条：多
         deleteWords(){
             this.dict.deleteWords(this.chosenWordIds)
+            this.bumpDictVersion()
             this.refreshShowingWords()
             this.chosenWordIds.clear() // 清空选中 wordID
             this.chosenWordIdArray = []
@@ -1339,15 +1385,19 @@ const app = {
 
         // 上移词条
         moveUp(id, isSwitchPriority){
-            this.showTip(this.move(id, 'up', isSwitchPriority))
-            let temp = this.words.pop()
-            this.words.push(temp)
+            const msg = this.move(id, 'up', isSwitchPriority)
+            this.showTip(msg)
+            if (msg === '' && this.words.length > 0) {
+                this.triggerWordsUpdate()
+            }
         },
         // 下移词条
         moveDown(id, isSwitchPriority){
-            this.showTip(this.move(id, 'down', isSwitchPriority))
-            let temp = this.words.pop()
-            this.words.push(temp)
+            const msg = this.move(id, 'down', isSwitchPriority)
+            this.showTip(msg)
+            if (msg === '' && this.words.length > 0) {
+                this.triggerWordsUpdate()
+            }
         },
 
         catalogMove(groupId, direction){
@@ -1549,19 +1599,16 @@ const app = {
         },
         moveWordsToTargetDict(){
             let wordsTransferring = this.getSelectedWords()
-            console.log('words transferring：', JSON.stringify(wordsTransferring))
 
             if (this.dict.fileName === this.targetDict.fileName){ // 如果是同词库移动
                 // 同文件内移动时，必须直接操作当前 dict，避免 targetDict 与当前内存状态不一致导致“删不掉又新增”。
                 this.dict.deleteWords(this.chosenWordIds) // 删除移动的词条
                 this.dict.addWordsInOrder(wordsTransferring, this.dropdownActiveGroupIndex)
+                this.bumpDictVersion()
                 this.refreshShowingWords()
-                console.log('after insert:( main:wordOrigin ):\n ', JSON.stringify(this.dict.wordsOrigin))
                 this.saveToFile(this.dict)
             } else {
                 this.targetDict.addWordsInOrder(wordsTransferring, this.dropdownActiveGroupIndex)
-                this.words = [...this.dict.wordsOrigin]
-                console.log('after insert:( main:wordOrigin ):\n ', JSON.stringify(this.targetDict.wordsOrigin))
                 this.deleteWords() // 删除当前词库已移动的词条
                 this.saveToFile(this.targetDict)
                 this.saveToFile(this.dict)
@@ -1689,6 +1736,7 @@ const app = {
             if (!this.dictSync) return
             serializeDictAsync(this.dictSync).then(yamlString => {
                 this.dict = new Dict(yamlString, this.dictSync.fileName || this.dict.fileName, this.dict.filePath)
+                this.bumpDictVersion()
                 this.refreshShowingWords()
                 this.closeSyncDiffPanel()
                 this.showTip('已用云端覆盖本地（请保存）')
@@ -1772,6 +1820,8 @@ const app = {
                     }
                 })
             }
+            this.dict.invalidateIndexes()
+            this.bumpDictVersion()
             this.refreshShowingWords() // 刷新显示的词条
             let afterWordCount = this.dict.countDictOrigin
             const added = afterWordCount - originWordCount
@@ -1876,7 +1926,7 @@ const app = {
                 return
             }
             if (revision > 0 && revision === this.syncRevision && this.syncBaseYaml) {
-                this.dictSync = new Dict(this.syncBaseYaml, this.dict.fileName, this.dict.filePath)
+                this.dictSync = markNonReactive(new Dict(this.syncBaseYaml, this.dict.fileName, this.dict.filePath))
                 this.autoSyncQuiet = false
                 this.autoSyncRunning = false
                 this.applyAutoMergedDict(revision)
@@ -1904,7 +1954,7 @@ const app = {
                 this.sendDictYamlForSync()
                 return
             }
-            this.dictSync = new Dict(res.data.content, res.data.title)
+            this.dictSync = markNonReactive(new Dict(res.data.content, res.data.title))
             const revision = Number(res.data.revision) || 0
             this.applyAutoMergedDict(revision)
         },
@@ -1918,6 +1968,7 @@ const app = {
                 })
                 if (merged.localChanged) {
                     applyChosen(this.dict, merged.chosen)
+                    this.bumpDictVersion()
                     this.refreshShowingWords()
                     this.autoSyncApplying = true
                     this.saveToFile(this.dict)
@@ -2029,7 +2080,6 @@ const app = {
             if (newValue.length === 0){
                 this.isShowDropdown = false
             }
-            console.log('已选词条id: ', JSON.stringify(newValue))
         },
         isShowDropdown(newValue){
             if (!newValue){ // 窗口关闭时，重置 index
