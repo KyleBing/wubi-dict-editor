@@ -1,6 +1,7 @@
-## 这是旧版 `Electron` + `Vue2` + `JS` 版本的
-## 已移至 `Rust` + `Tauri` + `Vue3` 版本 
+## 这是旧版，已移至新版
+新版体积更小，处理速度更快，5m 大小，80 万词条秒处理
 
+`Electron` + `Vue2` + `JS` =》 `Rust` + `Tauri` + `Vue3` 
 ## 请移步 →  [https://github.com/KyleBing/wubi-dict-editor-tauri](https://github.com/KyleBing/wubi-dict-editor-tauri)
 
 2026-12-19 10:26:24
