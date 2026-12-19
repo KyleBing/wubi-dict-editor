@@ -1,3 +1,13 @@
+## 这是旧版 `Electron` + `Vue2` + `JS` 版本的
+## 已移至 `Rust` + `Tauri` + `Vue3` 版本 
+
+## 请移步 →  [https://github.com/KyleBing/wubi-dict-editor-tauri](https://github.com/KyleBing/wubi-dict-editor-tauri)
+
+2026-12-19 10:26:24
+
+---
+
+
 <img src="https://user-images.githubusercontent.com/12215982/139462759-e6d8ebc6-180d-4d18-8c3c-68234f0ff1c0.png" width="150" />
 
 
